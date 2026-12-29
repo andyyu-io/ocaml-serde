@@ -100,14 +100,58 @@ let unsupported_decl td =
   | Ptype_open -> unsupported ~loc "extensible types"
   | _ -> unsupported ~loc "abstract types"
 
-let check_constructor cstr =
-  match cstr.pcd_res with
-  | Some _ -> unsupported ~loc:cstr.pcd_loc "GADT constructors"
-  | None -> ()
+type constructor = {
+  label : string;
+  json : string;
+  args : constructor_arguments;
+  polymorphic : bool;
+  loc : location;
+}
+
+let constructors attrs cstrs =
+  List.map
+    (fun cstr ->
+      let loc = cstr.pcd_loc in
+      if Option.is_some cstr.pcd_res then unsupported ~loc "GADT constructors";
+      let label = cstr.pcd_name.txt in
+      {
+        label;
+        json = Attributes.constructor_name attrs ~name:label cstr.pcd_attributes;
+        args = cstr.pcd_args;
+        polymorphic = false;
+        loc;
+      })
+    cstrs
+
+let polymorphic_constructors attrs rows =
+  List.map
+    (fun row ->
+      let loc = row.prf_loc in
+      match row.prf_desc with
+      | Rtag ({ txt = label; _ }, _, (([] | [ _ ]) as args)) ->
+          {
+            label;
+            json =
+              Attributes.constructor_name attrs ~name:label row.prf_attributes;
+            args = Pcstr_tuple args;
+            polymorphic = true;
+            loc;
+          }
+      | Rtag _ -> unsupported ~loc "conjunctive polymorphic variants"
+      | Rinherit _ -> unsupported ~loc "inherited polymorphic variants")
+    rows
+
+let constructor_pattern ~loc cstr arg =
+  if cstr.polymorphic then ppat_variant ~loc cstr.label arg
+  else ppat_construct ~loc { loc; txt = Lident cstr.label } arg
+
+let constructor_expr ~loc cstr arg =
+  if cstr.polymorphic then pexp_variant ~loc cstr.label arg
+  else pexp_construct ~loc { loc; txt = Lident cstr.label } arg
 
 let check_internal ~tag ~field_names cstr =
-  let loc = cstr.pcd_loc in
-  match cstr.pcd_args with
+  let loc = cstr.loc in
+  match cstr.args with
   | Pcstr_tuple [] -> ()
   | Pcstr_tuple
       [

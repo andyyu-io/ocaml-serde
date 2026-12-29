@@ -18,22 +18,13 @@ type type_attributes = {
     | `SCREAMING_KEBAB_CASE ]
     option;
   deny_unknown_fields : bool;
-}
-
-type variant_attributes = {
-  rename : string;
-  should_skip : [ `skip_serializing | `skip_deserializing | `always | `never ];
-  is_catch_all : bool;
+  skip_none : bool;
 }
 
 type field_attributes = {
   name : string;
   presence : [ `required | `optional | `with_default of Parsetree.expression ];
-  should_skip :
-    [ `skip_serializing_if of string
-    | `skip_deserializing_if of string
-    | `always
-    | `never ];
+  skip_none : bool;
 }
 
 (* deserialize_ignored_any *)
@@ -41,6 +32,7 @@ let of_record_attributes attributes =
   (* Field defaults *)
   let rename_all = ref None in
   let deny_unknown_fields = ref false in
+  let skip_none = ref false in
   let variant_tagging_mode = ref `externally_tagged in
   (* Retrieve fields *)
   let serde_attr =
@@ -81,6 +73,10 @@ let of_record_attributes attributes =
                   deny_unknown_fields := true
               | { txt = Lident "deny_unknown_fields"; _ }, [%expr false] ->
                   deny_unknown_fields := false
+              | { txt = Lident "skip_none"; _ }, [%expr true] ->
+                  skip_none := true
+              | { txt = Lident "skip_none"; _ }, [%expr false] ->
+                  skip_none := false
               | { txt = Lident "rename_all"; _ }, expr ->
                   let rename_value =
                     match expr with
@@ -115,83 +111,121 @@ let of_record_attributes attributes =
     variant_tagging_mode = !variant_tagging_mode;
     rename_all = !rename_all;
     deny_unknown_fields = !deny_unknown_fields;
+    skip_none = !skip_none;
   }
 
-let pascal_case field =
-  let is_underscore c = c = '_' in
-  let to_uppercase c = Char.uppercase_ascii c in
-  let rec aux chars capitalize acc =
-    match chars with
-    | [] -> List.rev acc
-    | c :: cs when is_underscore c -> aux cs true acc
-    | c :: cs when capitalize -> aux cs false (to_uppercase c :: acc)
-    | c :: cs -> aux cs capitalize (c :: acc)
-  in
-  let chars = String.to_seq field |> List.of_seq in
-  let pascal_list = aux chars true [] in
-  String.of_seq (List.to_seq pascal_list)
+let words name =
+  let buf = Buffer.create 16 in
+  String.iteri
+    (fun i char ->
+      let after_lowercase =
+        i > 0
+        &&
+        match name.[i - 1] with
+        | 'a' .. 'z' | '0' .. '9' -> true
+        | _ -> false
+      in
+      if
+        after_lowercase
+        && Char.uppercase_ascii char = char
+        && char <> '_'
+        && Char.lowercase_ascii char <> char
+      then Buffer.add_char buf '_';
+      Buffer.add_char buf char)
+    name;
+  String.split_on_char '_' (Buffer.contents buf)
+  |> List.filter (fun word -> word <> "")
+  |> List.map String.lowercase_ascii
 
-let kebab_case field = String.map (function '_' -> '-' | c -> c) field
+let apply_case case name =
+  let capitalized () =
+    String.concat "" (List.map String.capitalize_ascii (words name))
+  in
+  match case with
+  | `lowercase -> String.lowercase_ascii name
+  | `UPPERCASE -> String.uppercase_ascii name
+  | `PascalCase -> capitalized ()
+  | `camelCase -> String.uncapitalize_ascii (capitalized ())
+  | `snake_case -> String.concat "_" (words name)
+  | `SCREAMING_SNAKE_CASE ->
+      String.uppercase_ascii (String.concat "_" (words name))
+  | `kebab_case -> String.concat "-" (words name)
+  | `SCREAMING_KEBAB_CASE ->
+      String.uppercase_ascii (String.concat "-" (words name))
+
+let default_name type_attributes name =
+  match type_attributes.rename_all with
+  | Some case -> apply_case case name
+  | None -> name
+
+let options attributes =
+  match List.find_opt (fun attr -> attr.attr_name.txt = "serde") attributes with
+  | None -> []
+  | Some
+      {
+        attr_payload =
+          PStr
+            [
+              {
+                pstr_desc =
+                  Pstr_eval ({ pexp_desc = Pexp_record (fields, None); _ }, _);
+                _;
+              };
+            ];
+        _;
+      } ->
+      fields
+  | Some { attr_loc; _ } ->
+      Location.raise_errorf ~loc:attr_loc
+        "[ppx_serde] expected a record of options"
+
+let unknown_option ({ txt; loc } : longident_loc) =
+  Location.raise_errorf ~loc "[ppx_serde] unknown or invalid option %S"
+    (Longident.name txt)
+
+let constructor_name type_attributes ~name attributes =
+  List.fold_left
+    (fun _ -> function
+      | ( { txt = Lident "rename"; _ },
+          { pexp_desc = Pexp_constant (Pconst_string (name, _, _)); _ } ) ->
+          name
+      | option, _ -> unknown_option option)
+    (default_name type_attributes name)
+    (options attributes)
 
 let of_field_attributes type_attributes lbl =
-  let open Ppxlib in
-  let name =
-    ref
-      (match type_attributes.rename_all with
-      | Some `lowercase -> String.lowercase_ascii lbl.pld_name.txt
-      | Some `UPPERCASE -> String.uppercase_ascii lbl.pld_name.txt
-      | Some `PascalCase -> pascal_case lbl.pld_name.txt
-      | Some `camelCase ->
-          let pascal = pascal_case lbl.pld_name.txt in
-          let start = String.sub pascal 0 1 |> String.lowercase_ascii in
-          let rest = String.sub pascal 1 (String.length pascal - 1) in
-          start ^ rest
-      | Some `snake_case -> lbl.pld_name.txt
-      | Some `kebab_case -> kebab_case lbl.pld_name.txt
-      | Some `SCREAMING_SNAKE_CASE -> String.uppercase_ascii lbl.pld_name.txt
-      | Some `SCREAMING_KEBAB_CASE ->
-          kebab_case lbl.pld_name.txt |> String.uppercase_ascii
-      | None -> lbl.pld_name.txt)
+  let is_option =
+    match lbl.pld_type.ptyp_desc with
+    | Ptyp_constr ({ txt = Lident "option"; _ }, _) -> true
+    | _ -> false
   in
-  let should_skip = ref `never in
-  let presence =
-    ref
-      (match lbl.pld_type.ptyp_desc with
-      | Ptyp_constr ({ txt = Lident "option"; _ }, _) -> `optional
-      | _ -> `required)
+  let default =
+    {
+      name = default_name type_attributes lbl.pld_name.txt;
+      presence = (if is_option then `optional else `required);
+      skip_none = is_option && type_attributes.skip_none;
+    }
   in
-  let serde_attr =
-    List.find_opt (fun attr -> attr.attr_name.txt = "serde") lbl.pld_attributes
+  let attributes =
+    List.fold_left
+      (fun attributes -> function
+        | ( { txt = Lident "rename"; _ },
+            { pexp_desc = Pexp_constant (Pconst_string (name, _, _)); _ } ) ->
+            { attributes with name }
+        | { txt = Lident "default"; _ }, expr ->
+            { attributes with presence = `with_default expr }
+        | { txt = Lident "skip_none"; _ }, [%expr false] ->
+            { attributes with skip_none = false }
+        | { txt = Lident "skip_none"; loc }, [%expr true] ->
+            if is_option then { attributes with skip_none = true }
+            else
+              Location.raise_errorf ~loc
+                "[ppx_serde] skip_none needs an option field"
+        | option, _ -> unknown_option option)
+      default
+      (options lbl.pld_attributes)
   in
-  let () =
-    match serde_attr with
-    | Some
-        {
-          attr_payload =
-            PStr
-              [
-                {
-                  pstr_desc =
-                    Pstr_eval ({ pexp_desc = Pexp_record (fields, _); _ }, _);
-                  _;
-                };
-              ];
-          _;
-        } ->
-        List.iter
-          (fun (label, expr) ->
-            match (label, expr) with
-            | ( { txt = Lident "rename"; _ },
-                { pexp_desc = Pexp_constant (Pconst_string (s, _, _)); _ } ) ->
-                name := s
-            | { txt = Lident "default"; _ }, expr ->
-                presence := `with_default expr
-            | _ -> ())
-          fields
-    | _ -> ()
-  in
-
-  (lbl, { name = !name; presence = !presence; should_skip = !should_skip })
+  (lbl, attributes)
 
 let field_names type_attributes labels =
   List.map
