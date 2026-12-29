@@ -1,0 +1,3 @@
+(library
+ (public_name serde_sexp)
+ (libraries serde sexplib0))

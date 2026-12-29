@@ -1,0 +1,14 @@
+(library
+ (name test_types)
+ (modules types signature)
+ (wrapped false)
+ (libraries serde sexplib)
+ (preprocess
+  (pps serde_derive ppx_sexp_conv)))
+
+(tests
+ (names serde_test yojson_test yojson_rename_test formats_test)
+ (modules serde_test yojson_test yojson_rename_test formats_test)
+ (libraries serde serde_yojson serde_sexp sexplib str test_types)
+ (preprocess
+  (pps serde_derive)))

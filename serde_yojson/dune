@@ -1,0 +1,3 @@
+(library
+ (public_name serde_yojson)
+ (libraries serde yojson))

@@ -1,0 +1,7 @@
+(library
+ (public_name serde_derive)
+ (kind ppx_rewriter)
+ (libraries ppxlib)
+ (ppx_runtime_libraries serde)
+ (preprocess
+  (pps ppxlib.metaquot)))
