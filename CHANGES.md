@@ -5,6 +5,11 @@
 * Add `serde_sexp`, a streaming backend that follows `ppx_sexp_conv` conventions.
 * Derive recursive types, type parameters, tuples, `char` and `unit`.
 * Support internally tagged variants, with the tag at any position.
+* Derive polymorphic variants.
+* Rename constructors with `rename` and `rename_all`. On a variant,
+  `rename_all` no longer renames the fields of inline records.
+* Omit `None` fields with `skip_none`, on a field or a whole type.
+* Reject unknown `[@serde]` options.
 * Derive signatures in `.mli` files.
 * Remove the `rio` dependency.
 

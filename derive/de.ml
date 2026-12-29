@@ -32,7 +32,8 @@ let rec of_type ty =
         Serde.De.d (fun _ctx ->
             Serde.De.sequence _ctx (fun ~size:_ _ctx ->
                 [%e elements ~loc tys (fun tuple -> tuple)]))]
-  | Ptyp_variant _ -> unsupported ~loc "polymorphic variants"
+  | Ptyp_variant _ ->
+      unsupported ~loc "polymorphic variants inside other types (name the type)"
   | Ptyp_arrow _ -> unsupported ~loc "function types"
   | _ -> unsupported ~loc "types of this form"
 
@@ -168,8 +169,7 @@ let fields ?tag ~loc attrs labels build =
     let _visitor = [%e visitor ?tag ~loc names ~unknown] in
     [%e body]]
 
-let constructor ~loc td cstr arg =
-  constrain td (pexp_construct ~loc { loc; txt = Lident cstr.pcd_name.txt } arg)
+let constructor ~loc td cstr arg = constrain td (constructor_expr ~loc cstr arg)
 
 let newtype ~loc td cstr ty =
   bind ~loc
@@ -178,10 +178,10 @@ let newtype ~loc td cstr ty =
     [%expr Ok [%e constructor ~loc td cstr (Some [%expr _v])]]
 
 let external_variant ~loc td attrs cstrs =
-  let names = List.map (fun cstr -> cstr.pcd_name.txt) cstrs in
+  let names = List.map (fun cstr -> cstr.json) cstrs in
   let payload cstr =
     let build arg = constructor ~loc td cstr (Some arg) in
-    match cstr.pcd_args with
+    match cstr.args with
     | Pcstr_tuple [] ->
         bind ~loc (punit ~loc) [%expr Serde.De.unit_variant _ctx]
           [%expr Ok [%e constructor ~loc td cstr None]]
@@ -219,11 +219,11 @@ let external_variant ~loc td attrs cstrs =
             dispatch])]
 
 let adjacent_variant ~loc td attrs ~tag ~content cstrs =
-  let names = List.map (fun cstr -> cstr.pcd_name.txt) cstrs in
+  let names = List.map (fun cstr -> cstr.json) cstrs in
   let type_name = estring ~loc td.ptype_name.txt in
   let payload cstr =
     let build arg = constructor ~loc td cstr (Some arg) in
-    match cstr.pcd_args with
+    match cstr.args with
     | Pcstr_tuple [] ->
         bind ~loc (punit ~loc) [%expr Serde.De.ignore_any _ctx]
           [%expr Ok [%e constructor ~loc td cstr None]]
@@ -239,12 +239,12 @@ let adjacent_variant ~loc td attrs ~tag ~content cstrs =
             (fun _ctx -> [%e fields ~loc attrs labels build])]
   in
   let without_content cstr =
-    match cstr.pcd_args with
+    match cstr.args with
     | Pcstr_tuple [] -> [%expr Ok [%e constructor ~loc td cstr None]]
     | _ ->
         str_error ~loc
           (Printf.sprintf "missing field %S for constructor %S" content
-             cstr.pcd_name.txt)
+             cstr.json)
   in
   let invalid = [%expr Error `invalid_tag] in
   let skip_then next =
@@ -322,7 +322,7 @@ let internal_variant ~loc td attrs ~tag cstrs =
           [%e eint ~loc (List.length labels + 1)]
           (fun _ctx -> [%e fields ~tag ~loc attrs labels build])]
     in
-    match cstr.pcd_args with
+    match cstr.args with
     | Pcstr_tuple [] -> with_fields [] (fun _ -> constructor ~loc td cstr None)
     | Pcstr_tuple (ty :: _) ->
         [%expr
@@ -335,9 +335,7 @@ let internal_variant ~loc td attrs ~tag cstrs =
   let cases =
     List.map
       (fun cstr ->
-        case
-          ~lhs:(pstring ~loc cstr.pcd_name.txt)
-          ~guard:None ~rhs:(payload cstr))
+        case ~lhs:(pstring ~loc cstr.json) ~guard:None ~rhs:(payload cstr))
       cstrs
     @ [
         case ~lhs:(ppat_any ~loc) ~guard:None
@@ -348,6 +346,15 @@ let internal_variant ~loc td attrs ~tag cstrs =
     [%pat? _tag]
     [%expr Serde.De.tag _ctx [%e estring ~loc tag]]
     (pexp_match ~loc [%expr _tag] cases)
+
+let variant ~loc td attrs cstrs =
+  let attrs = { attrs with Attributes.rename_all = None } in
+  match attrs.variant_tagging_mode with
+  | `externally_tagged -> external_variant ~loc td attrs cstrs
+  | `adjacently_tagged (tag, content) ->
+      adjacent_variant ~loc td attrs ~tag ~content cstrs
+  | `internally_tagged tag -> internal_variant ~loc td attrs ~tag cstrs
+  | `untagged -> unsupported ~loc "untagged variants"
 
 let body td =
   let loc = td.ptype_loc in
@@ -360,14 +367,9 @@ let body td =
             [%e estring ~loc td.ptype_name.txt]
             [%e eint ~loc (List.length labels)]
             (fun _ctx -> [%e fields ~loc attrs labels (constrain td)])]
-    | Ptype_variant cstrs, _ -> (
-        List.iter check_constructor cstrs;
-        match attrs.Attributes.variant_tagging_mode with
-        | `externally_tagged -> external_variant ~loc td attrs cstrs
-        | `adjacently_tagged (tag, content) ->
-            adjacent_variant ~loc td attrs ~tag ~content cstrs
-        | `internally_tagged tag -> internal_variant ~loc td attrs ~tag cstrs
-        | `untagged -> unsupported ~loc "untagged variants")
+    | Ptype_variant cstrs, _ -> variant ~loc td attrs (constructors attrs cstrs)
+    | Ptype_abstract, Some { ptyp_desc = Ptyp_variant (rows, _, _); _ } ->
+        variant ~loc td attrs (polymorphic_constructors attrs rows)
     | Ptype_abstract, Some ty -> [%expr [%e of_type ty] _ctx]
     | _ -> unsupported_decl td
   in

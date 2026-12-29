@@ -75,6 +75,18 @@ type message = Text of string | Ping
 (* {"t":"Text","c":"hello"} *)
 ```
 
+Use `rename` and `rename_all` to choose the names of fields and constructors,
+and `skip_none` to leave out `None` fields:
+
+```ocaml
+type verdict = [ `Approve | `Request_changes ]
+[@@deriving serialize, deserialize] [@@serde { rename_all = "snake_case" }]
+
+type batch = { verdict : verdict; body : string option }
+[@@deriving serialize, deserialize] [@@serde { skip_none = true }]
+(* {"verdict":"request_changes"} *)
+```
+
 ## Contributing
 
 Check the [CONTRIBUTING.md](./CONTRIBUTING.md) for a small guide on how to

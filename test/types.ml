@@ -70,3 +70,23 @@ type internal =
 
 type bad_internal = Bad of vs
 [@@deriving serialize, deserialize] [@@serde { tag = "type" }]
+
+type verdict = [ `Comment | `Request_changes | `LGTM [@serde { rename = "ok" }] ]
+[@@deriving serialize, deserialize] [@@serde { rename_all = "snake_case" }]
+
+type action =
+  [ `Set_state of patch | `Reply of reply [@serde { rename = "respond" }] ]
+[@@deriving serialize, deserialize]
+[@@serde { tag = "kind"; rename_all = "kebab-case" }]
+
+and patch = { state : verdict; body : string option }
+[@@deriving serialize, deserialize] [@@serde { skip_none = true }]
+
+and reply = {
+  note : string option; [@serde { skip_none = true }]
+  kept : string option;
+}
+[@@deriving serialize, deserialize]
+
+type renamed = NextFile | Rec_ord of { some_field : int }
+[@@deriving serialize, deserialize] [@@serde { rename_all = "camelCase" }]

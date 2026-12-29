@@ -362,5 +362,35 @@ let () =
       Serde_yojson.to_string serialize_bad_internal (Bad [ U ]))
 
 let () =
+  json "polymorphic"
+    Serde.Ser.(list (s serialize_verdict))
+    Serde.De.(list deserialize_verdict)
+    [ `Comment; `Request_changes; `LGTM ]
+    {|["comment","request_changes","ok"]|};
+  List.iter
+    (fun (value, expected) ->
+      json "action" serialize_action deserialize_action value expected)
+    [
+      ( `Set_state { state = `Comment; body = None },
+        {|{"kind":"set-state","state":"comment"}|} );
+      ( `Set_state { state = `LGTM; body = Some "b" },
+        {|{"kind":"set-state","state":"ok","body":"b"}|} );
+      (`Reply { note = None; kept = None }, {|{"kind":"respond","kept":null}|});
+    ];
+  json "renamed constructors"
+    Serde.Ser.(list (s serialize_renamed))
+    Serde.De.(list deserialize_renamed)
+    [ NextFile; Rec_ord { some_field = 1 } ]
+    {|["nextFile",{"recOrd":{"some_field":1}}]|};
+  let action = `Set_state { state = `LGTM; body = None } in
+  let out = Result.get_ok (Serde_sexp.to_string serialize_action action) in
+  check "action sexp" (out = "((kind set-state) (state ok))") out;
+  check "action sexp back"
+    (Serde_sexp.of_string deserialize_action out = Ok action)
+    out;
+  rejects "original name" (fun () ->
+      Serde_yojson.of_string deserialize_verdict {|"Request_changes"|})
+
+let () =
   ignore Signature.(serialize_t, deserialize_t, serialize_box, deserialize_box);
   if !failures > 0 then exit 1 else print_endline "formats_test: all passed"
